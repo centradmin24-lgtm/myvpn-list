@@ -9,9 +9,11 @@
 #
 #   bash install.sh                 install (or re-print the entry if already installed)
 #   bash install.sh uninstall       remove everything
+#   bash install.sh password NEW    set / change the connection password (users enter it in the app)
 #
 # Optional settings (environment variables, remembered for later runs):
-#   PORT=443  SNI=www.microsoft.com  SERVER_ID=de-1  COUNTRY=DE  NAME="Germany"  PUBLIC_IP=1.2.3.4
+#   PASSWORD=888999  PORT=443  SNI=www.microsoft.com  SERVER_ID=de-1  COUNTRY=DE  NAME="Germany"  PUBLIC_IP=1.2.3.4
+#   Without PASSWORD the server gets a random key that goes into the server list (no password asked).
 set -euo pipefail
 
 SINGBOX_VERSION="${SINGBOX_VERSION:-1.14.9}"
@@ -21,6 +23,8 @@ CONF_DIR=/etc/myvpn
 STATE="$CONF_DIR/state.env"
 BIN=/opt/myvpn/sing-box
 UNIT=/etc/systemd/system/myvpn.service
+# Password -> VLESS UUID (UUID v5). The app computes the same, so only the password has to be shared.
+PW_NAMESPACE=6f1c7a52-9b1e-4c1e-9a7e-3d1f2b8c4e10
 
 die() { echo "ERROR: $*" >&2; exit 1; }
 [ "$(id -u)" -eq 0 ] || die "run as root (sudo bash install.sh)"
@@ -35,10 +39,15 @@ if [ "${1:-}" = "uninstall" ]; then
 fi
 
 command -v systemctl >/dev/null || die "systemd is required"
+if [ "${1:-}" = "password" ]; then
+  PASSWORD="${2:-}"
+  [ -n "$PASSWORD" ] || die "usage: bash install.sh password NEW_PASSWORD"
+fi
 
 # --- packages ---------------------------------------------------------------
 need=()
 for c in curl tar; do command -v "$c" >/dev/null || need+=("$c"); done
+command -v uuidgen >/dev/null || need+=(uuid-runtime)
 if [ ${#need[@]} -gt 0 ]; then
   if command -v apt-get >/dev/null; then
     apt-get update -qq && apt-get install -y -qq "${need[@]}"
@@ -85,6 +94,13 @@ EOF
 fi
 # shellcheck disable=SC1090
 . "$STATE"
+if [ -n "${PASSWORD:-}" ]; then
+  UUID="$(uuidgen --sha1 --namespace "$PW_NAMESPACE" --name "$PASSWORD")"
+  AUTH=password
+  sed -i '/^UUID=/d;/^AUTH=/d' "$STATE"
+  printf 'UUID=%s\nAUTH=password\n' "$UUID" >> "$STATE"
+fi
+AUTH="${AUTH:-}"
 
 # Port / SNI: what you pass now, else what the last run used, else the defaults.
 PORT=443
@@ -172,6 +188,7 @@ echo
 echo "MyVPN server is running on port $PORT."
 echo "Add this entry to the \"servers\" array in servers/servers.json, then run: node tools/sign.js"
 echo "----------------------------------------------------------------------"
+[ "$AUTH" = password ] && echo "(connection password is set: users enter it in the app; change it with: bash install.sh password NEW)"
 cat <<EOF
 {
   "id": "$SERVER_ID",
@@ -181,7 +198,7 @@ cat <<EOF
   "type": "vless-reality",
   "host": "$PUBLIC_IP",
   "port": $PORT,
-  "uuid": "$UUID",
+  $( [ "$AUTH" = password ] && echo '"auth": "password",' || echo "\"uuid\": \"$UUID\"," )
   "flow": "xtls-rprx-vision",
   "sni": "$SNI",
   "public_key": "$PUBLIC_KEY",
